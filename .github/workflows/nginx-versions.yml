@@ -1,0 +1,24 @@
+# A run that fails when nginx.org has a newer stable or mainline release than
+# the one the project is tested and its Docker images are built with: often a
+# security release, which the published images lack until the next release of
+# the module. GitHub mails the failure of a scheduled run. Scheduled runs
+# take this file from the default branch.
+name: nginx versions
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make check-nginx

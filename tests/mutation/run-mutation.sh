@@ -6,7 +6,7 @@
 # binary, then lets mull-runner run the pytest suite once per mutant.
 #
 # Environment:
-#   NGINX_VERSION  nginx release to build against (default: 1.30.6)
+#   NGINX_VERSION  nginx release to build against (default: 1.30.9)
 #   MUTATE_BASE    git ref to diff against (required)
 #   MUTATE_TIMEOUT minimum timeout per mutant run in ms (default: 300000)
 #   MUTATE_ASAN    1 (default) to build with AddressSanitizer and
@@ -15,7 +15,7 @@
 # Any arguments are passed to pytest (e.g. a test file to run per mutant).
 set -eu
 
-: "${NGINX_VERSION:=1.30.6}"
+: "${NGINX_VERSION:=1.30.9}"
 : "${MUTATE_BASE:?set MUTATE_BASE to the git ref to diff against}"
 : "${MUTATE_TIMEOUT:=300000}"
 : "${MUTATE_ASAN:=1}"

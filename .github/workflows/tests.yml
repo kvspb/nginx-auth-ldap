@@ -1,5 +1,5 @@
 # Checks for pull requests and the main branches: lint, the integration
-# suite on every supported nginx version, AddressSanitizer, debug and other
+# suite on every supported nginx version, sanitizers, debug and other
 # builds, and mutation testing of the lines a pull request or a push to dev
 # changes (or of a range given to a manual run).
 #
@@ -67,25 +67,25 @@ jobs:
       matrix:
         # Keep in line with NGINX_VERSIONS in the Makefile: the pre-1.23
         # header API, current stable, current mainline.
-        nginx: [1.22.1, 1.30.6, 1.31.8]
+        nginx: [1.22.1, 1.30.9, 1.31.11]
         flavor: [plain]
         include:
-          - nginx: 1.30.6
+          - nginx: 1.30.9
             flavor: asan
             sanitize: 1
           # Debug builds hide double queue removals: run both kinds.
-          - nginx: 1.30.6
+          - nginx: 1.30.9
             flavor: debug
             debug: 1
           # Other builds (make test-builds): a dynamic module, Alpine Linux
           # (musl), and the oldest supported OpenSSL built from source.
-          - nginx: 1.30.6
+          - nginx: 1.30.9
             flavor: dynamic
             dynamic: 1
-          - nginx: 1.30.6
+          - nginx: 1.30.9
             flavor: alpine
             runner: tests-alpine
-          - nginx: 1.30.6
+          - nginx: 1.30.9
             flavor: openssl-1.1.1
             openssl: 1.1.1w
     env:

@@ -21,13 +21,14 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 import requests
 
 from conftest import ldap_server, protected_location, url_for
-from fakeldap import BIND_REQUEST, FakeLdapServer
+from fakeldap import BIND_REQUEST, SEARCH_DONE, FakeLdapServer, message, result, search_entry
 from harness import ldap_sockets, nginx_version
 from ldapdata import PEOPLE_DN, ROTATING_DN, ROTATING_SECRET, creds, password, rotating_service_password
 from ldapproxy import LdapProxy
@@ -232,6 +233,10 @@ def test_request_queued_on_a_server_that_fails_to_come_up_fails_over(nginx, prox
     assert result == 200
     assert elapsed < 2, f"the next server was asked after {elapsed:.1f} s"
     assert "Authentication timed out" not in server.log()
+    # A server that does not answer the service bind is left alone until
+    # the reconnect_timeout.
+    time.sleep(0.3)
+    assert proxy.connections == 1
 
 
 def test_request_sent_on_by_a_failing_server_leaves_its_queue(nginx, proxy):
@@ -271,6 +276,146 @@ def test_request_sent_on_by_a_failing_server_leaves_its_queue(nginx, proxy):
 
     assert result == 200
     assert elapsed < 3, f"the request that stayed was served after {elapsed:.1f} s"
+
+
+def wait_for(condition, what: str, deadline: float = 3) -> None:
+    end = time.monotonic() + deadline
+    while not condition():
+        assert time.monotonic() < end, what
+        time.sleep(0.01)
+
+
+BIG_FILE = 16 * 1024 * 1024
+BIG_LOCATION = "location = /big { root html; }\n"
+
+
+def client_with_write_events(server) -> socket.socket:
+    """A keep-alive connection whose write event stays registered: a response
+    larger than the socket buffers made nginx wait for them once. From then
+    on epoll reports it writable with whatever the client sends, which runs
+    the phases of a request that waits in the access phase."""
+    (server.prefix / "html" / "big").write_bytes(b"x" * BIG_FILE)
+    client = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+    client.sendall(b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n")
+    time.sleep(0.5)
+    # To the last byte: the next answer must not start with the rest of it.
+    received = bytearray()
+    while len(received.partition(b"\r\n\r\n")[2]) < BIG_FILE:
+        received += client.recv(1 << 20)
+    return client
+
+
+def send_without_body(client: socket.socket, path: str, uid: str) -> None:
+    """A request that announces a body of four bytes, none of them sent."""
+    token = base64.b64encode(f"{uid}:{password(uid)}".encode()).decode()
+    client.sendall(
+        f"GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Basic {token}\r\n"
+        "Content-Length: 4\r\n\r\n".encode()
+    )
+
+
+@contextmanager
+def stopped(pid: int) -> Iterator[None]:
+    """Stop the worker, so that it finds what happens meanwhile in one batch
+    of events, in that order."""
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        yield
+        time.sleep(0.2)
+    finally:
+        os.kill(pid, signal.SIGCONT)
+
+
+def test_queued_request_that_takes_the_connection_leaves_the_queue(nginx, proxy):
+    # The phases of a queued request may run before it is woken, here when a
+    # part of its body arrives between the wake of the oldest request being
+    # posted and run. It takes the free connection, but used to stay in the
+    # queue as well: once done, it was woken itself instead of the oldest
+    # request, which waited for its request_timeout with the connection
+    # free. The rest of the body is never sent, which keeps the request
+    # alive after its answer: freeing it would wake the next one.
+    body = "require valid_user;\nconnections 1;\nbind_timeout 30s;\nrequest_timeout 4s;"
+    proxy.hold()
+    server = nginx.start(
+        http=ldap_server("proxied", body, url=url_for("127.0.0.1", proxy.port)),
+        server=BIG_LOCATION + protected_location("proxied"),
+    )
+    wait_for(lambda: proxy.sent, "the service bind never arrived")
+    (worker,) = server.worker_pids()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, client_with_write_events(server) as client:
+        oldest = pool.submit(status, server, "bob", 10)
+        time.sleep(0.2)
+        send_without_body(client, "/", "alice")
+        time.sleep(0.2)
+        started = time.monotonic()
+        with stopped(worker):
+            proxy.release()
+            time.sleep(0.2)
+            client.sendall(b"ab")
+        assert client.recv(4096).startswith(b"HTTP/1.1 200 ")
+        result = oldest.result()
+        elapsed = time.monotonic() - started
+
+    assert result == 200
+    assert elapsed < 2, f"the oldest request got the free connection after {elapsed:.1f} s"
+
+
+def test_failing_server_does_not_touch_a_request_that_went_on_to_the_next_one(nginx, proxy):
+    # As above, but the request that took the connection goes on to the
+    # second server and binds there as alice. Its stale entry in the queue
+    # of the first server, once that one failed, sent it on to the third:
+    # its connection to the second went back to the pool with the bind of
+    # alice in flight, and the search of the next user was sent on it.
+    body = (
+        "require valid_user;\nconnections 1;\nbind_timeout 30s;\n"
+        "request_timeout 20s;\nreconnect_timeout 300ms;"
+    )
+    only_bob = url_for("127.0.0.1", proxy.port).replace("(objectClass=inetOrgPerson)", "(uid=bob)")
+    proxy.hold()
+    with LdapProxy() as second:
+        server = nginx.start(
+            http=ldap_server("first", body, url=only_bob)
+            + ldap_server("second", body, url=url_for("127.0.0.1", second.port))
+            + ldap_server("third", body),
+            server=BIG_LOCATION
+            + protected_location("first", "/first/")
+            + protected_location("second", "/second/")
+            + protected_location("first second third", "/all/"),
+        )
+        wait_for(lambda: proxy.sent, "the service bind never arrived")
+        assert server.get("/second/", auth=creds("bob"), timeout=5).status_code == 200
+        (worker,) = server.worker_pids()
+        second.hold_at(0x61)
+
+        with ThreadPoolExecutor(max_workers=3) as pool, client_with_write_events(server) as client:
+            for _ in range(2):
+                pool.submit(server.get, "/first/", auth=creds("bob"), timeout=30)
+                time.sleep(0.2)
+            send_without_body(client, "/all/", "alice")
+            time.sleep(0.2)
+            with stopped(worker):
+                proxy.release()
+                time.sleep(0.2)
+                # The first server says that it does not know alice, and
+                # keeps the next request waiting for its search.
+                proxy.hold_at(0x65, skip=1)
+                client.sendall(b"ab")
+            wait_for(lambda: second.is_holding, "alice never went on to the second server")
+            proxy.refuse(after_request=True)
+            proxy.drop()
+            time.sleep(1)
+            next_user = pool.submit(server.get, "/second/", auth=creds("carol"), timeout=30)
+            time.sleep(0.5)
+            shared = b"carol" in second.sent
+            second.release()
+            answer = client.recv(4096)
+            result = next_user.result().status_code
+            server.stop()
+
+    assert not shared, "the search of carol was sent with the bind of alice in flight"
+    assert answer.startswith(b"HTTP/1.1 200 ")
+    assert result == 200
 
 
 def test_requests_taken_from_the_queue_time_out_cleanly(nginx, proxy):
@@ -421,6 +566,151 @@ def test_client_abort_is_cleaned_up_before_the_ldap_timeout(nginx, proxy, abort,
     wait_until_ready(server)
 
 
+def abort_in_the_search(server, proxy: LdapProxy, abort=abort_http1) -> None:
+    """Hold the server's answers and let a client go away under its search."""
+    since = server.log_size()
+    proxy.hold()
+    abort(server, "alice", 0.3)
+    wait_for(
+        lambda: "client prematurely closed connection" in server.log(since),
+        "nginx did not notice that the client went away",
+    )
+
+
+@pytest.mark.parametrize("abort", [abort_http1, abort_http2], ids=["http1", "http2"])
+def test_search_of_a_client_that_went_away_keeps_its_connection(nginx, proxy, abort):
+    # The search leaves nothing behind on the connection once it is
+    # answered. Closing it instead made every aborted request, with any
+    # login, cost a reconnect: a TCP and TLS handshake and a service bind.
+    if abort is abort_http2 and nginx_version() < (1, 25, 1):
+        pytest.skip('"http2 on" needs nginx 1.25.1')
+    extra = "http2 on;\n" if abort is abort_http2 else ""
+    body = "require valid_user;\nconnections 1;\nrequest_timeout 5s;"
+    server = nginx.start(
+        http=ldap_server("proxied", body, url=url_for("127.0.0.1", proxy.port)),
+        server=extra + protected_location("proxied"),
+    )
+    wait_until_ready(server)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for _ in range(3):
+            abort_in_the_search(server, proxy, abort)
+            # Waits for the connection; the answer to the search of alice
+            # must not be taken for its own.
+            waiting = pool.submit(status, server, "bob")
+            time.sleep(0.2)
+            proxy.release()
+            assert waiting.result() == 200
+
+        abort_in_the_search(server, proxy, abort)
+        proxy.release()
+
+    # The timeout of the aborted requests ended with them, and the
+    # connection is an idle one again.
+    time.sleep(5)
+    assert proxy.connections == 1
+    proxy.drop()
+    wait_for(lambda: "closed the idle connection" in server.log(), "the connection was not idle")
+    assert "[error]" not in server.log()
+
+
+class AnswersTheSearchInTwoParts(FakeLdapServer):
+    """Sends the entry of a search at once and its result on finish()."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.searches: list[int] = []
+
+    def answer_search(self, msgid: int, base: str) -> bytes | None:
+        self.searches.append(msgid)
+        return search_entry(msgid, f"uid=alice,{PEOPLE_DN}")
+
+    def finish(self) -> None:
+        self._clients[0].sendall(message(self.searches[-1], result(SEARCH_DONE, 0)))
+
+
+def test_connection_of_a_client_that_went_away_waits_for_the_end_of_the_search(nginx):
+    # An entry is not the end of the search: the connection serves the next
+    # request only after the result.
+    fake = AnswersTheSearchInTwoParts()
+    try:
+        server = nginx.start(
+            http=ldap_server("parts", "require valid_user;\nconnections 1;", url=fake.url()),
+            server=protected_location("parts"),
+        )
+        abort_http1(server, "alice", 0.5)
+        assert len(fake.searches) == 1
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(status, server, "bob")
+            time.sleep(0.5)
+            assert len(fake.searches) == 1, "the next search was sent before the end of the first"
+            fake.finish()
+            wait_for(lambda: len(fake.searches) == 2, "the next search was never sent")
+            fake.finish()
+            assert waiting.result() == 200
+        assert fake.connections == 1
+    finally:
+        fake.close()
+
+
+def test_client_that_goes_away_after_the_answer_to_its_search_keeps_the_connection(nginx, proxy):
+    # The answer and the close of the client come in one batch of events:
+    # the request is freed after its search is answered, before it goes on.
+    server = start(nginx, proxy)
+    (worker,) = server.worker_pids()
+    token = base64.b64encode(f"alice:{password('alice')}".encode()).decode()
+    proxy.hold()
+    with socket.create_connection(("127.0.0.1", server.port)) as client:
+        client.sendall(f"GET / HTTP/1.1\r\nHost: x\r\nAuthorization: Basic {token}\r\n\r\n".encode())
+        time.sleep(0.2)
+        with stopped(worker):
+            proxy.release()
+            time.sleep(0.2)
+            client.close()
+
+    assert status(server, "bob") == 200
+    assert proxy.connections == 1
+
+
+def test_search_of_a_client_that_went_away_is_given_up_at_its_request_timeout(nginx, proxy):
+    # A server that hangs must not keep the connection longer than it would
+    # with the client still there, and it is replaced at once, as after any
+    # request_timeout, not after reconnect_timeout.
+    body = "require valid_user;\nconnections 1;\nreconnect_timeout 30s;\nrequest_timeout 2s;"
+    server = nginx.start(
+        http=ldap_server("proxied", body, url=url_for("127.0.0.1", proxy.port)),
+        server=protected_location("proxied"),
+    )
+    wait_until_ready(server)
+
+    started = time.monotonic()
+    abort_in_the_search(server, proxy)
+    time.sleep(max(0, started + 1.5 - time.monotonic()))
+    assert proxy.connections == 1, "the search was given up before the request_timeout"
+    wait_for(lambda: proxy.connections == 2, "the connection was not replaced", deadline=1)
+
+    proxy.release()
+    wait_until_ready(server)
+
+
+def test_connection_lost_under_the_search_of_a_client_that_went_away_counts_as_lost(nginx, proxy):
+    # Nobody waits for the answer, but the server has no connection left:
+    # the next request must go on to the next server at once.
+    body = f"require valid_user;\nconnections 1;{TIMEOUTS}"
+    http = ldap_server("proxied", body, url=url_for("127.0.0.1", proxy.port)) + ldap_server("direct")
+    server = nginx.start(http=http, server=protected_location("proxied direct"))
+    wait_until_ready(server)
+
+    abort_in_the_search(server, proxy)
+    proxy.refuse(after_request=True)
+    proxy.drop()
+    time.sleep(0.5)
+
+    assert status(server, "bob") == 200
+    assert "Authentication timed out" not in server.log()
+
+
 @pytest.mark.parametrize("retries", [0, 2])
 def test_connection_dropped_by_the_server_is_reconnected_once(nginx, proxy, retries):
     # With max_down_retries the read handler used to connect again at once
@@ -565,6 +855,29 @@ def test_rebind_that_cannot_be_sent_keeps_the_answer_of_the_user_bind(nginx, pro
     wait_until_ready(server)
     assert proxy.connections == 2
     assert "sending it again" not in server.log()
+
+
+@pytest.mark.parametrize(
+    ("auth", "expected"),
+    [
+        pytest.param(creds("bob"), 200, id="right-password"),
+        pytest.param(("bob", "not-the-password"), 401, id="wrong-password"),
+    ],
+)
+def test_rebind_that_is_never_answered_keeps_the_answer_of_the_user_bind(nginx, proxy, auth, expected):
+    # The server answers the user bind, then hangs. The request_timeout used
+    # to replace the answer of the user bind by "unavailable": 503.
+    server = start(nginx, proxy)
+    proxy.hold_at(0x61, skip=1)
+
+    assert server.get(auth=auth, timeout=5).status_code == expected
+    assert proxy.is_holding, "the rebind never reached the server"
+    assert "Authentication timed out" in server.log()
+
+    # The connection may still be bound as bob: it is closed, not reused.
+    proxy.release()
+    wait_until_ready(server)
+    assert proxy.connections == 2
 
 
 def start_with_user_bind(nginx, proxy: LdapProxy):

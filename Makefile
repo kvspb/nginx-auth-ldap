@@ -12,11 +12,12 @@
 #   make package-smoke                 install it in a clean container and try it
 #   make image [IMAGE=...]             the nginx image with the module
 #   make image-smoke                   try that image
+#   make check-nginx                   whether nginx.org has newer releases
 
 COMPOSE ?= docker compose -f tests/docker-compose.yml
-NGINX_VERSION ?= 1.30.6
+NGINX_VERSION ?= 1.30.9
 # Pre-1.23 header API, current stable, current mainline.
-NGINX_VERSIONS ?= 1.22.1 1.30.6 1.31.8
+NGINX_VERSIONS ?= 1.22.1 1.30.9 1.31.11
 PYTEST_ARGS ?=
 # tests (Debian) or tests-alpine.
 RUNNER ?= tests
@@ -33,7 +34,7 @@ PACKAGE_DIR ?= $(CURDIR)/dist/$(subst :,-,$(PACKAGE_IMAGE))
 # The Docker image of packaging/docker, on the nginx image of NGINX_VERSION.
 IMAGE ?= nginx-auth-ldap:$(NGINX_VERSION)
 
-.PHONY: test test-matrix test-builds coverage mutate test-down package package-smoke image image-smoke
+.PHONY: test test-matrix test-builds coverage mutate test-down package package-smoke image image-smoke check-nginx
 
 test:
 	NGINX_VERSION=$(NGINX_VERSION) $(COMPOSE) run --rm --build $(RUNNER) $(PYTEST_ARGS)
@@ -87,3 +88,7 @@ image-smoke:
 	mkdir -p $(CURDIR)/dist/empty
 	PACKAGE_IMAGE=$(IMAGE) PACKAGE_DIR=$(CURDIR)/dist/empty \
 		$(COMPOSE) run --rm package-smoke
+
+# Fails when NGINX_VERSIONS is behind nginx.org.
+check-nginx:
+	packaging/check-nginx.sh

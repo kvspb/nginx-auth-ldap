@@ -102,7 +102,7 @@ ngx_http_auth_ldap_close_connection(ngx_http_auth_ldap_connection_t *c)
     c->rctx = NULL;
     if (c->state != STATE_DISCONNECTED) {
         if (c->state == STATE_READY || c->state == STATE_BINDING
-            || c->state == STATE_SEARCHING)
+            || c->state == STATE_SEARCHING || c->state == STATE_ABANDONED)
         {
             c->server->established--;
         } else {
@@ -211,6 +211,46 @@ ngx_http_auth_ldap_close_request_connection(ngx_http_auth_ldap_ctx_t *ctx)
 }
 
 /*
+ * The request is freed while it has a connection. A search does not change
+ * the connection: keep it, or a client that drops its requests would cost
+ * the server a connect, a TLS handshake and a service bind each time. The
+ * next request gets it once the search is answered, at the latest at the
+ * request_timeout the request had. (ldap_abandon_ext() would free it at
+ * once, but libldap remembers every abandoned operation that is never
+ * answered, and may leave the message half sent.) A bind in flight may yet
+ * bind the connection as the user: close it.
+ */
+void
+ngx_http_auth_ldap_leave_connection(ngx_http_auth_ldap_ctx_t *ctx)
+{
+    ngx_http_auth_ldap_connection_t *c;
+    ngx_msec_int_t left;
+
+    c = ctx->c;
+
+    if (c->state != STATE_SEARCHING) {
+        ngx_http_auth_ldap_close_request_connection(ctx);
+        return;
+    }
+
+    if (ctx->replied) {
+        /* Answered; the request was freed before its wake. */
+        ngx_http_auth_ldap_return_connection(c);
+        return;
+    }
+
+    ngx_log_debug1(NGX_LOG_DEBUG_HTTP, c->log, 0, "http_auth_ldap: The request is gone, waiting for the answer to msgid=%d",
+        c->msgid);
+
+    ctx->c = NULL;
+    c->rctx = NULL;
+    c->state = STATE_ABANDONED;
+
+    left = (ngx_msec_int_t) (ctx->deadline - ngx_current_msec);
+    ngx_add_timer(c->conn.connection->read, (ngx_msec_t) ngx_max(left, 0));
+}
+
+/*
  * Defer resuming the request: returning a connection may wake another
  * waiter that returns it immediately, nesting the whole queue on the stack.
  * The client event handler runs both the phases and posted subrequests.
@@ -249,6 +289,8 @@ ngx_http_auth_ldap_get_connection(ngx_http_auth_ldap_ctx_t *ctx)
         ngx_queue_remove(q);
         ngx_queue_init(q);
         c = ngx_queue_data(q, ngx_http_auth_ldap_connection_t, queue);
+        /* Its phases may run before its wake: it does not wait any more. */
+        ngx_http_auth_ldap_unqueue_request(ctx);
         c->rctx = ctx;
         ctx->c = c;
         ctx->replied = 0;
@@ -638,6 +680,7 @@ ngx_http_auth_ldap_read_handler(ngx_event_t *rev)
     struct timeval timeout = {0, 0};
     LDAPMessage *result;
     int error_code;
+    ngx_flag_t abandoned;
     char *error_msg;
     char *dn;
     char **refs;
@@ -670,7 +713,12 @@ ngx_http_auth_ldap_read_handler(ngx_event_t *rev)
     if (rev->timedout) {
         ngx_log_error(NGX_LOG_ERR, c->log, NGX_ETIMEDOUT, "http_auth_ldap: Request timed out (state=%d)", c->state);
         conn->timedout = 1;
+        abandoned = (c->state == STATE_ABANDONED);
         ngx_http_auth_ldap_close_connection(c);
+        if (abandoned) {
+            /* At once, as in close_request_connection(). */
+            ngx_add_timer(&c->reconnect_event, 0);
+        }
         return;
     }
 
@@ -830,6 +878,15 @@ ngx_http_auth_ldap_read_handler(ngx_event_t *rev)
                     ngx_http_auth_ldap_note_referral(c, refs);
                     ngx_http_auth_ldap_reply_connection(c, error_code);
                 }
+                break;
+
+            case STATE_ABANDONED:
+                if (ldap_msgtype(result) != LDAP_RES_SEARCH_RESULT) {
+                    break;
+                }
+                ngx_del_timer(conn->read);
+                c->state = STATE_READY;
+                ngx_http_auth_ldap_return_connection(c);
                 break;
 
             default:

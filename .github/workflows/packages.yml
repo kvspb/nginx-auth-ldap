@@ -159,14 +159,11 @@ jobs:
     needs: source
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write
     strategy:
       fail-fast: false
       matrix:
         # Keep in line with NGINX_VERSIONS in the Makefile: stable, mainline.
-        nginx: [1.30.6, 1.31.8]
+        nginx: [1.30.9, 1.31.11]
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -183,27 +180,31 @@ jobs:
         with:
           ref: ${{ env.REF }}
           persist-credentials: false
-      - name: Build, try, push
-        env:
-          TOKEN: ${{ github.token }}
-          ACTOR: ${{ github.actor }}
+      - name: Build, try, save
         run: |
           # A tag has no "+": 1.2.1+git20261111.dce534a between releases.
           tag="${IMAGE}:${VERSION//+/-}-nginx${NGINX_VERSION}-${ARCH}"
           make image IMAGE="${tag}"
           make image-smoke IMAGE="${tag}"
           if [ "${PUBLISH}" = true ]; then
-            echo "${TOKEN}" \
-              | docker login ghcr.io -u "${ACTOR}" --password-stdin
-            docker push "${tag}"
+            docker save -o image.tar "${tag}"
           fi
+      # The job that pushes it is the only one that may write packages.
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: needs.source.outputs.publish == 'true'
+        with:
+          name: image-${{ matrix.nginx }}-${{ matrix.arch }}
+          path: image.tar
+          if-no-files-found: error
+          retention-days: 1
       - name: Stop the LDAP server
         if: always()
         run: make test-down
 
   image-manifest:
-    # One multi-arch tag per nginx version, and the moving tags, which only
-    # the newest release takes.
+    # Pushes the images of the image job, one multi-arch tag per nginx
+    # version, and the moving tags, which only the newest release takes.
     if: needs.source.outputs.publish == 'true'
     needs: [source, image, package]
     runs-on: ubuntu-24.04
@@ -216,10 +217,15 @@ jobs:
     env:
       VERSION: ${{ needs.source.outputs.version }}
       NEWEST: ${{ needs.source.outputs.newest }}
-      STABLE: 1.30.6
-      MAINLINE: 1.31.8
+      STABLE: 1.30.9
+      MAINLINE: 1.31.11
     steps:
-      - name: Manifests
+      # actions/download-artifact v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: image-*
+          path: images
+      - name: Images and manifests
         id: manifests
         env:
           TOKEN: ${{ github.token }}
@@ -227,11 +233,16 @@ jobs:
         run: |
           echo "${TOKEN}" \
             | docker login ghcr.io -u "${ACTOR}" --password-stdin
+          for image in images/*/image.tar; do
+            docker load -i "${image}"
+          done
           # manifest <output> <nginx version> <tag>...
           manifest() {
             output=$1 nginx=$2
             shift 2
             base="${IMAGE}:${VERSION}-nginx${nginx}"
+            docker push "${base}-amd64"
+            docker push "${base}-arm64"
             set -- -t "${base}" "$@"
             docker buildx imagetools create "$@" "${base}-amd64" "${base}-arm64"
             digest=$(docker buildx imagetools inspect "${base}" \

@@ -85,7 +85,8 @@ distributions, for amd64 and arm64, on its
 | Debian 12 (bookworm) | 1.22.1 | `libnginx-mod-http-auth-ldap` |
 | Debian 13 (trixie) | 1.26.3 | `libnginx-mod-http-auth-ldap` |
 | Ubuntu 24.04 (noble) | 1.24.0 | `libnginx-mod-http-auth-ldap` |
-| Fedora 43, 44 | 1.30.6 | `nginx-mod-http-auth-ldap` |
+| Fedora 43 | 1.30.6 | `nginx-mod-http-auth-ldap` |
+| Fedora 44 | 1.30.9 | `nginx-mod-http-auth-ldap` |
 | AlmaLinux, Rocky Linux, RHEL 10 | 1.26.3 | `nginx-mod-http-auth-ldap` |
 
 The package enables the module (`/etc/nginx/modules-enabled` on Debian and
@@ -93,15 +94,15 @@ Ubuntu, `/usr/share/nginx/modules` on the others); reload nginx after
 installing it:
 
 ```sh
-apt install ./libnginx-mod-http-auth-ldap_1.4.0-1+deb12_amd64.deb
-dnf install ./nginx-mod-http-auth-ldap-1.4.0-1.fc44.x86_64.rpm
+apt install ./libnginx-mod-http-auth-ldap_1.4.1-1+deb12_amd64.deb
+dnf install ./nginx-mod-http-auth-ldap-1.4.1-1.fc44.x86_64.rpm
 ```
 
 A package depends on the exact build of nginx it was made for
-(`nginx-abi-1.22.1-7`, `nginx(abi) = 1.30.6`), so the package manager
+(`nginx-abi-1.22.1-7`, `nginx(abi) = 1.30.9`), so the package manager
 refuses a module that nginx would not load. When the distribution moves
 `nginx` to another version, take the package of a newer release of this
-module or a rebuilt one of the same release (a higher revision, `1.4.0-2`),
+module or a rebuilt one of the same release (a higher revision, `1.4.1-2`),
 or build it as below. Ubuntu 22.04 (nginx 1.18) and Enterprise
 Linux 9 (nginx 1.20 by default) are older than this module supports.
 
@@ -131,7 +132,7 @@ Get the source, from git or as the archive of a release:
 
 ```sh
 git clone https://github.com/kvspb/nginx-auth-ldap.git
-curl -fsSL https://github.com/kvspb/nginx-auth-ldap/archive/refs/tags/v1.4.0.tar.gz | tar -xz
+curl -fsSL https://github.com/kvspb/nginx-auth-ldap/archive/refs/tags/v1.4.1.tar.gz | tar -xz
 ```
 
 ### Static module
@@ -189,10 +190,10 @@ version. The `nginx` of these distributions is configured with
 apt-get install nginx curl gcc make libc6-dev libldap-dev libssl-dev libpcre2-dev zlib1g-dev
 v=$(nginx -v 2>&1 | grep -o '[0-9]*\.[0-9]*\.[0-9]*')
 curl -fsSL "https://nginx.org/download/nginx-${v}.tar.gz" | tar -xz
-curl -fsSL https://github.com/kvspb/nginx-auth-ldap/archive/refs/tags/v1.4.0.tar.gz | tar -xz
+curl -fsSL https://github.com/kvspb/nginx-auth-ldap/archive/refs/tags/v1.4.1.tar.gz | tar -xz
 cd "nginx-${v}"
 ./configure --with-compat --with-http_ssl_module \
-    --add-dynamic-module=../nginx-auth-ldap-1.4.0
+    --add-dynamic-module=../nginx-auth-ldap-1.4.1
 make modules
 install -m 644 objs/ngx_http_auth_ldap_module.so /usr/lib/nginx/modules/
 echo 'load_module modules/ngx_http_auth_ldap_module.so;' \
@@ -213,28 +214,36 @@ and arm64:
 
 | Image | nginx |
 |---|---|
-| `ghcr.io/kvspb/nginx-auth-ldap:latest`, `:1.4.0` | current stable |
+| `ghcr.io/kvspb/nginx-auth-ldap:latest`, `:1.4.1` | current stable |
 | `ghcr.io/kvspb/nginx-auth-ldap:mainline` | current mainline |
-| `ghcr.io/kvspb/nginx-auth-ldap:1.4.0-nginx1.30.6` | that version |
+| `ghcr.io/kvspb/nginx-auth-ldap:1.4.1-nginx1.30.9` | that version |
 
 Check one with
-`gh attestation verify oci://ghcr.io/kvspb/nginx-auth-ldap:1.4.0 --repo kvspb/nginx-auth-ldap`.
+`gh attestation verify oci://ghcr.io/kvspb/nginx-auth-ldap:1.4.1 --repo kvspb/nginx-auth-ldap`.
 
 To build such an image yourself, add the module as a dynamic module built
 against the nginx source of the same version. Run it from a directory that
 holds this repository as `nginx-auth-ldap/`:
 
 ```dockerfile
-ARG NGINX_VERSION=1.30.6
+ARG NGINX_VERSION=1.30.9
 
 FROM nginx:${NGINX_VERSION} AS build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl gcc libc6-dev libldap-dev libpcre2-dev libssl-dev make zlib1g-dev
+        ca-certificates curl gcc gnupg libc6-dev libldap-dev libpcre2-dev libssl-dev make zlib1g-dev
 COPY nginx-auth-ldap /src/nginx-auth-ldap
-RUN curl -fsSL "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz" | tar -xz -C /src \
-    && cd "/src/nginx-${NGINX_VERSION}" \
+WORKDIR /src
+RUN archive="nginx-${NGINX_VERSION}.tar.gz" \
+    && curl -fsSL --remote-name-all "https://nginx.org/download/${archive}" \
+        "https://nginx.org/download/${archive}.asc" \
+    && gpg --batch --import nginx-auth-ldap/packaging/docker/nginx-keys.asc \
+    && gpg --batch --verify "${archive}.asc" "${archive}" \
+    && tar -xzf "${archive}" \
+    && cd "nginx-${NGINX_VERSION}" \
     && ./configure --with-compat --with-http_ssl_module \
+        --with-cc-opt="-O2 -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=2" \
+        --with-ld-opt="-Wl,-z,relro -Wl,-z,now" \
         --add-dynamic-module=/src/nginx-auth-ldap \
     && make modules
 
@@ -248,7 +257,8 @@ RUN sed -i '1i load_module modules/ngx_http_auth_ldap_module.so;' /etc/nginx/ngi
 
 Put the `ldap_server` blocks and the protected locations into
 `/etc/nginx/conf.d/*.conf`, which the image includes in its `http` block.
-`NGINX_VERSION` must name a tag of the image and a release on nginx.org;
+`NGINX_VERSION` must name a tag of the image and a release on nginx.org,
+whose signature is checked with the keys in `nginx-keys.asc`;
 `libldap2` is the OpenLDAP library of the Debian release under the image.
 
 ## Quick start
@@ -741,7 +751,8 @@ Time a request may spend on this server, including the wait for a free
 connection, the searches and the binds. When it expires the request goes on
 to the next server in `auth_ldap_servers`, with that server's
 `request_timeout`; after the last server it is answered with
-`503 Service Unavailable`. Must be greater than 0.
+`503 Service Unavailable`. When only the bind back as `binddn` is not
+answered in time, the answer to the user bind stands. Must be greater than 0.
 
 #### starttls
 
@@ -1330,7 +1341,8 @@ or use `proxy_pass`, `try_files` and the like.
 - In a `require valid_user` template, `$remote_user` is escaped as an RDN
   value (RFC 4514). A login with a NUL byte is rejected. A DN built from the
   template must have as many RDNs, each with as many attribute-value pairs,
-  as the template itself, so that no other variable can add one either.
+  as the template itself, so that no other variable can add one either. An
+  empty DN, as from a `map` without a default, denies the user.
 - `require user` DNs are compared with the user DN as DNs: both are
   normalized by OpenLDAP (spacing, escaping) and compared without regard to
   case, so `UID=alice, OU=People,DC=example,DC=com` matches
@@ -1363,13 +1375,16 @@ adds to every line, one line for each server that denies a login:
   wrong password, or a locked or expired account;
 - `Could not find user DN for "<login>" on server "<name>"`: no such user
   (and `User search for "<login>" returned more than one entry`);
+- `User DN for "<login>" on server "<name>" is empty`: the
+  `require valid_user` template gave no DN for the login;
 - `User "<login>" does not meet the requirements of server "<name>"`: found,
   but not admitted by its `require user` / `require group` rules;
 - `User "<login>" denied by the cache of server "<name>"`: a denial cached
   with `auth_ldap_cache_enabled on`.
 
-In the login, quotes, backslashes and control characters are written as
-`\xNN`, so a login cannot forge a log line. These lines suit tools such as
+In the login, and in a `require` DN that is not valid, quotes, backslashes
+and control characters are written as `\xNN`, so a login cannot forge a log
+line. These lines suit tools such as
 fail2ban. The module also logs a group that the user is not a member of
 (`ldap_search_ext() returned NULL result`, normal with `satisfy any`) and
 connection, bind, TLS and certificate failures, and timeouts
@@ -1486,12 +1501,12 @@ against a real OpenLDAP server in Docker Compose; it needs only Docker and
 `make`. See [tests/README.md](tests/README.md).
 
 ```sh
-make test                                 # nginx 1.30.6
+make test                                 # nginx 1.30.9
 make test PYTEST_ARGS="-q -k groups"      # pytest arguments
 make test NGINX_VERSION=1.22.1            # another nginx release
-make test-matrix                          # 1.22.1, 1.30.6 and 1.31.8
+make test-matrix                          # 1.22.1, 1.30.9 and 1.31.11
 make test-builds                          # dynamic module, Alpine (musl), OpenSSL 1.1.1
-SANITIZE=1 make test                      # AddressSanitizer build
+SANITIZE=1 make test                      # AddressSanitizer and UBSan build
 NGINX_DEBUG=1 make test                   # --with-debug build
 make coverage                             # report in tests/reports/coverage/
 make mutate BASE=<git ref>                # mutation testing of the changed lines

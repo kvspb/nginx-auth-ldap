@@ -5,9 +5,9 @@ requests against a real OpenLDAP server. Everything runs in Docker Compose;
 the only host requirements are Docker and `make`.
 
 ```sh
-make test                                   # nginx 1.30.6 (default)
+make test                                   # nginx 1.30.9 (default)
 make test NGINX_VERSION=1.22.1              # any release from nginx.org
-make test-matrix                            # 1.22.1 (pre-1.23 API), 1.30.6 (stable), 1.31.8 (mainline)
+make test-matrix                            # 1.22.1 (pre-1.23 API), 1.30.9 (stable), 1.31.11 (mainline)
 make test-builds                            # dynamic module, Alpine (musl), OpenSSL 1.1.1
 make test RUNNER=tests-alpine               # the suite on Alpine Linux
 make test PYTEST_ARGS="-k groups -x -vv"    # pytest arguments
@@ -24,7 +24,7 @@ cached build directory):
 | --------------- | ------------------------------------------------------- |
 | `NGINX_VERSION` | nginx release to build against                          |
 | `NGINX_DEBUG=1` | `--with-debug`; error logs are written at `debug` level |
-| `SANITIZE=1`    | AddressSanitizer; any report fails the test             |
+| `SANITIZE=1`    | AddressSanitizer and UndefinedBehaviorSanitizer; a report fails the test |
 | `COVERAGE=1`    | gcov build; writes a report (same as `make coverage`)   |
 | `DYNAMIC=1`     | the module as a dynamic module, loaded by `load_module` |
 | `OPENSSL_VERSION` | nginx built with that OpenSSL release from source     |
@@ -167,8 +167,9 @@ test classes.
 - `protected_location()` serves a static file. Do not use `return` in a
   protected location: it runs in the rewrite phase, before the access phase,
   and bypasses authentication.
-- Both fixtures fail the test when a worker dies (`exited on signal`) or
-  AddressSanitizer reports an error. For a shared instance only the log lines
+- Both fixtures fail the test when a worker dies (`exited on signal`),
+  AddressSanitizer reports an error or UndefinedBehaviorSanitizer reports
+  one in the module. For a shared instance only the log lines
   written during that test count, so a crash is reported on the test that
   caused it. Detection compares worker PIDs, so it costs nothing when no
   worker died.

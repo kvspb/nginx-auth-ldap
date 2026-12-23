@@ -24,7 +24,7 @@ services:
       ldap:
         condition: service_healthy
     environment:
-      NGINX_VERSION: "${NGINX_VERSION:-1.30.6}"
+      NGINX_VERSION: "${NGINX_VERSION:-1.30.9}"
       NGINX_DEBUG: "${NGINX_DEBUG:-0}"
       SANITIZE: "${SANITIZE:-0}"
       COVERAGE: "${COVERAGE:-0}"
@@ -63,7 +63,7 @@ services:
       ldap:
         condition: service_healthy
     environment:
-      NGINX_VERSION: "${NGINX_VERSION:-1.30.6}"
+      NGINX_VERSION: "${NGINX_VERSION:-1.30.9}"
       MUTATE_BASE: "${MUTATE_BASE:-}"
       MUTATE_TIMEOUT: "${MUTATE_TIMEOUT:-300000}"
       MUTATE_ASAN: "${MUTATE_ASAN:-1}"

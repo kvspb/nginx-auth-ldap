@@ -48,6 +48,7 @@ static ngx_int_t ngx_http_auth_ldap_wait_result(ngx_http_request_t *r, ngx_http_
         const char *call, int rc, ngx_http_auth_ldap_connection_state_t state);
 static void ngx_http_auth_ldap_cleanup_request(void *data);
 static ngx_flag_t ngx_http_auth_ldap_server_failed(int code);
+static ngx_str_t *ngx_http_auth_ldap_loggable(ngx_pool_t *pool, ngx_str_t *value);
 static ngx_str_t *ngx_http_auth_ldap_login(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *ctx);
 static ngx_flag_t ngx_http_auth_ldap_control(u_char c);
 static ngx_int_t ngx_http_auth_ldap_header_safe(ngx_pool_t *pool, u_char *data, size_t len, ngx_str_t *out);
@@ -87,39 +88,46 @@ ngx_http_auth_ldap_server_failed(int code)
 }
 
 /*
- * The login for the error log: quotes, backslashes and control characters
- * escaped as \xNN, so that a login cannot forge a log line. Computed once
- * per request; "-" when memory runs out.
+ * A value that holds what the client sent, for the error log: quotes,
+ * backslashes and control characters escaped as \xNN, so that it cannot
+ * forge a log line. "-" when memory runs out.
  */
 static ngx_str_t *
-ngx_http_auth_ldap_login(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *ctx)
+ngx_http_auth_ldap_loggable(ngx_pool_t *pool, ngx_str_t *value)
 {
     static ngx_str_t unknown = ngx_string("-");
-    ngx_str_t *user;
+    ngx_str_t *out;
     ngx_uint_t i;
     u_char c, *p;
 
-    if (ctx->login.data != NULL) {
-        return &ctx->login;
-    }
-
     /* Room for every byte written as \xNN. */
-    user = &r->headers_in.user;
-    p = ngx_pnalloc(r->pool, 4 * user->len + 1);
-    if (p == NULL) {
+    out = ngx_palloc(pool, sizeof(ngx_str_t));
+    p = ngx_pnalloc(pool, 4 * value->len + 1);
+    if (out == NULL || p == NULL) {
         return &unknown;
     }
 
-    ctx->login.data = p;
-    for (i = 0; i < user->len; i++) {
-        c = user->data[i];
+    out->data = p;
+    for (i = 0; i < value->len; i++) {
+        c = value->data[i];
         if (c < 0x20 || c == 0x7f || c == '"' || c == '\\') {
             p = ngx_sprintf(p, "\\x%02xd", c);
         } else {
             *p++ = c;
         }
     }
-    ctx->login.len = p - ctx->login.data;
+    out->len = p - out->data;
+
+    return out;
+}
+
+/* The login for the error log, escaped once per request. */
+static ngx_str_t *
+ngx_http_auth_ldap_login(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *ctx)
+{
+    if (ctx->login.data == NULL) {
+        ctx->login = *ngx_http_auth_ldap_loggable(r->pool, &r->headers_in.user);
+    }
 
     return &ctx->login;
 }
@@ -454,8 +462,7 @@ ngx_http_auth_ldap_handler(ngx_http_request_t *r)
  * the answer to its operation, when it was terminated in the access phase
  * without coming back to the handler (worker_shutdown_timeout, HTTP/2
  * stream teardown, another module). Leave nothing behind that points to
- * it. Its operation is still in flight, so its connection is closed, not
- * handed to the next request (see the request_timeout case).
+ * it.
  */
 static void
 ngx_http_auth_ldap_cleanup_request(void *data)
@@ -463,10 +470,11 @@ ngx_http_auth_ldap_cleanup_request(void *data)
     ngx_http_auth_ldap_ctx_t *ctx = data;
 
     ngx_http_auth_ldap_unqueue_request(ctx);
-    ngx_http_auth_ldap_close_request_connection(ctx);
 
-    /* It may have been woken for a free connection it never took. */
-    if (ctx->server != NULL) {
+    if (ctx->c != NULL) {
+        ngx_http_auth_ldap_leave_connection(ctx);
+    } else if (ctx->server != NULL) {
+        /* It may have been woken for a free connection it never took. */
         ngx_http_auth_ldap_wake_next(ctx->server);
     }
 }
@@ -498,8 +506,13 @@ ngx_http_auth_ldap_authenticate(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t 
          */
         r->connection->write->timedout = 0;
 
-        /* The server could not decide: try the next one (kvspb#115). */
-        ctx->outcome = OUTCOME_UNAVAILABLE;
+        /*
+         * The server could not decide: try the next one (kvspb#115). In
+         * the rebind the user bind has decided, and its outcome stands.
+         */
+        if (ctx->phase != PHASE_REBIND) {
+            ctx->outcome = OUTCOME_UNAVAILABLE;
+        }
         ctx->phase = PHASE_NEXT;
         ctx->iteration = 0;
     }
@@ -530,6 +543,7 @@ ngx_http_auth_ldap_authenticate(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t 
                 ctx->search_attrs = NULL;
 
                 ngx_add_timer(r->connection->write, ctx->server->request_timeout);
+                ctx->deadline = ngx_current_msec + ctx->server->request_timeout;
                 ngx_log_debug1(NGX_LOG_DEBUG_HTTP, r->connection->log, 0, "http_auth_ldap: request_timeout=%d",ctx->server->request_timeout);
 
 
@@ -907,7 +921,7 @@ ngx_http_auth_ldap_dn_equal(ngx_http_request_t *r, ngx_str_t *a, ngx_str_t *b)
             != LDAP_SUCCESS)
         {
             ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
-                "http_auth_ldap: Invalid DN \"%s\"", in[i]);
+                "http_auth_ldap: Invalid DN \"%V\"", ngx_http_auth_ldap_loggable(r->pool, dn[i]));
             goto done;
         }
     }
@@ -1184,7 +1198,7 @@ ngx_http_auth_ldap_check_group(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *
         || ldap_str2dn(group, &dn, LDAP_DN_FORMAT_LDAPV3) != LDAP_SUCCESS)
     {
         ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
-            "http_auth_ldap: Incorrect group DN: \"%s\"", group);
+            "http_auth_ldap: Incorrect group DN: \"%V\"", ngx_http_auth_ldap_loggable(r->pool, &val));
         goto failed;
     }
     ldap_dnfree(dn);
@@ -1230,9 +1244,24 @@ ngx_http_auth_ldap_check_bind(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *c
 {
     struct berval cred;
     ngx_int_t rc;
+    u_char *p;
 
     /* On the first call, initiate the bind LDAP operation */
     if (ctx->iteration == 0) {
+        /*
+         * A bind with an empty name is anonymous (RFC 4513, 5.1), and some
+         * servers accept it with any password. A template gives such a DN
+         * when its variables are empty; spaces alone are an empty DN too.
+         */
+        for (p = ctx->user_dn.data; *p == ' '; p++) { /* void */ }
+        if (*p == '\0') {
+            ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
+                "http_auth_ldap: User DN for \"%V\" on server \"%V\" is empty",
+                ngx_http_auth_ldap_login(r, ctx), &ctx->server->alias);
+            ctx->outcome = OUTCOME_DENY;
+            return NGX_DECLINED;
+        }
+
         if (!ngx_http_auth_ldap_get_connection(ctx)) {
             return NGX_AGAIN;
         }

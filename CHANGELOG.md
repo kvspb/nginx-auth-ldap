@@ -8,6 +8,41 @@ Entries refer to issues of the original repository as kvspb#N
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-23
+
+### Changed
+
+- The Docker images and the test suite use nginx 1.30.9 (stable) and
+  1.31.11 (mainline), which close the vulnerabilities of 1.30.6 and 1.31.8.
+- The module in the Docker images is built with the hardening options of the
+  nginx it is loaded into (stack protector, `_FORTIFY_SOURCE`, full RELRO),
+  as the packages already were, from an nginx source archive whose signature
+  is checked.
+
+### Fixed
+
+- Security: a `require valid_user` template that expanded to an empty DN,
+  as one with a `map` variable without a default does for an unknown login,
+  let the user in with any password when the LDAP server accepts anonymous
+  binds with a password (389 Directory Server by default, slapd with
+  `allow bind_anon_cred`). Such a user is denied now.
+- A request that waited for a free LDAP connection and took one before it
+  was woken, as when a part of its body arrived, stayed in the queue: the
+  request that waited longest could get `503` with a connection free, and
+  with several servers a connection could serve the next request while a
+  user bind was still in flight on it.
+- A server that answered the user bind and then hung in the bind back as
+  `binddn` turned the answer into `503` after `request_timeout`, for a
+  right password as for a wrong one.
+- A login could start a log line of its own through the messages about an
+  invalid `require user` or `require group` DN built from `$remote_user`;
+  the DN is escaped now, as the login is in every other message.
+- A client that went away while its user or group search was in flight cost
+  an LDAP connection: many dropped requests, with any login, made nginx
+  reconnect and bind to the LDAP server as often. The connection now waits
+  for the answer, up to the `request_timeout` of the request, and serves
+  the next one. A user bind in flight still closes its connection.
+
 ## [1.4.0] - 2026-11-12
 
 ### Changed
@@ -412,7 +447,8 @@ Known before this release:
 First tagged version by Valery Komarov. Later upstream changes until 2024
 were not released under a version number.
 
-[Unreleased]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.2.0...v1.2.1
