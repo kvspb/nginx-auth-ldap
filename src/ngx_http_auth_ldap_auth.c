@@ -920,7 +920,7 @@ ngx_http_auth_ldap_dn_equal(ngx_http_request_t *r, ngx_str_t *a, ngx_str_t *b)
             != LDAP_SUCCESS)
         {
             ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
-                "http_auth_ldap: Invalid DN \"%s\"", in[i]);
+                "http_auth_ldap: Invalid DN \"%V\"", ngx_http_auth_ldap_loggable(r->pool, dn[i]));
             goto done;
         }
     }
@@ -1197,7 +1197,7 @@ ngx_http_auth_ldap_check_group(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *
         || ldap_str2dn(group, &dn, LDAP_DN_FORMAT_LDAPV3) != LDAP_SUCCESS)
     {
         ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
-            "http_auth_ldap: Incorrect group DN: \"%s\"", group);
+            "http_auth_ldap: Incorrect group DN: \"%V\"", ngx_http_auth_ldap_loggable(r->pool, &val));
         goto failed;
     }
     ldap_dnfree(dn);

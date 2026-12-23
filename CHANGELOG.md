@@ -28,6 +28,9 @@ Entries refer to issues of the original repository as kvspb#N
 - A server that answered the user bind and then hung in the bind back as
   `binddn` turned the answer into `503` after `request_timeout`, for a
   right password as for a wrong one.
+- A login could start a log line of its own through the messages about an
+  invalid `require user` or `require group` DN built from `$remote_user`;
+  the DN is escaped now, as the login is in every other message.
 
 ## [1.4.0] - 2026-11-12
 

@@ -1373,8 +1373,9 @@ adds to every line, one line for each server that denies a login:
 - `User "<login>" denied by the cache of server "<name>"`: a denial cached
   with `auth_ldap_cache_enabled on`.
 
-In the login, quotes, backslashes and control characters are written as
-`\xNN`, so a login cannot forge a log line. These lines suit tools such as
+In the login, and in a `require` DN that is not valid, quotes, backslashes
+and control characters are written as `\xNN`, so a login cannot forge a log
+line. These lines suit tools such as
 fail2ban. The module also logs a group that the user is not a member of
 (`ldap_search_ext() returned NULL result`, normal with `satisfy any`) and
 connection, bind, TLS and certificate failures, and timeouts

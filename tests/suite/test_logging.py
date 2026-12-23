@@ -9,7 +9,7 @@ import base64
 import pytest
 
 from conftest import ldap_server, protected_location
-from ldapdata import creds, group_dn, password, user_dn
+from ldapdata import GROUPS_DN, PEOPLE_DN, creds, group_dn, password, user_dn
 
 CACHE = "auth_ldap_cache_enabled on;\nauth_ldap_cache_expiration_time 1h;\n"
 
@@ -120,3 +120,31 @@ class TestFailedLogins:
         # Debug builds log the login of every request at the debug level.
         lines = [line for line in server.log(since).splitlines() if "[debug]" not in line]
         assert not [line for line in lines if "carol" in line]
+
+
+@pytest.mark.parametrize(
+    ("rule", "line"),
+    [
+        pytest.param(
+            f'require user "uid=$remote_user,{PEOPLE_DN}";',
+            f'Invalid DN "uid=a,b\\x0a[error] \\x22forged\\x22,{PEOPLE_DN}"',
+            id="user",
+        ),
+        pytest.param(
+            f'group_attribute member;\nrequire group "cn=$remote_user,{GROUPS_DN}";',
+            f'Incorrect group DN: "cn=a,b\\x0a[error] \\x22forged\\x22,{GROUPS_DN}"',
+            id="group",
+        ),
+    ],
+)
+def test_login_in_a_required_dn_cannot_forge_a_line(nginx, rule, line):
+    # Without a search the login reaches the rules before anything about it
+    # was checked, and these messages had the DN as the login made it.
+    body = f'require valid_user "uid=$remote_user,{PEOPLE_DN}";\n{rule}'
+    server = nginx.start(http=ldap_server("rules", body), server=protected_location("rules"))
+
+    assert server.get(headers=basic('a,b\n[error] "forged"', "x")).status_code == 401
+
+    # Debug builds log the login as it is at the debug level, so look at the
+    # whole message, not for forged lines.
+    assert line in server.log()
