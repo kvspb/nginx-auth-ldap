@@ -12,6 +12,10 @@ Entries refer to issues of the original repository as kvspb#N
 
 - The Docker images and the test suite use nginx 1.30.9 (stable) and
   1.31.11 (mainline), which close the vulnerabilities of 1.30.6 and 1.31.8.
+- The module in the Docker images is built with the hardening options of the
+  nginx it is loaded into (stack protector, `_FORTIFY_SOURCE`, full RELRO),
+  as the packages already were, from an nginx source archive whose signature
+  is checked.
 
 ### Fixed
 

@@ -5,3 +5,4 @@
 !README.md
 !CHANGELOG.md
 !example.conf
+!packaging/docker/nginx-keys.asc

@@ -10,12 +10,22 @@ FROM nginx:${NGINX_VERSION} AS build
 ARG NGINX_VERSION
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl gcc libc6-dev libldap-dev libpcre2-dev libssl-dev make zlib1g-dev
+        ca-certificates curl gcc gnupg libc6-dev libldap-dev libpcre2-dev libssl-dev make zlib1g-dev
 COPY config LICENSE /src/nginx-auth-ldap/
 COPY src /src/nginx-auth-ldap/src
-RUN curl -fsSL "https://nginx.org/download/nginx-${NGINX_VERSION}.tar.gz" | tar -xz -C /src \
-    && cd "/src/nginx-${NGINX_VERSION}" \
+COPY packaging/docker/nginx-keys.asc /src/nginx-auth-ldap/packaging/docker/
+WORKDIR /src
+# The compiler and linker options are the hardening ones of the image's nginx.
+RUN archive="nginx-${NGINX_VERSION}.tar.gz" \
+    && curl -fsSL --remote-name-all "https://nginx.org/download/${archive}" \
+        "https://nginx.org/download/${archive}.asc" \
+    && gpg --batch --import nginx-auth-ldap/packaging/docker/nginx-keys.asc \
+    && gpg --batch --verify "${archive}.asc" "${archive}" \
+    && tar -xzf "${archive}" \
+    && cd "nginx-${NGINX_VERSION}" \
     && ./configure --with-compat --with-http_ssl_module \
+        --with-cc-opt="-O2 -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=2" \
+        --with-ld-opt="-Wl,-z,relro -Wl,-z,now" \
         --add-dynamic-module=/src/nginx-auth-ldap \
     && make modules
 
