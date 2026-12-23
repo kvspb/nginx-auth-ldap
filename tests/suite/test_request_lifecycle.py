@@ -21,6 +21,7 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -271,6 +272,146 @@ def test_request_sent_on_by_a_failing_server_leaves_its_queue(nginx, proxy):
 
     assert result == 200
     assert elapsed < 3, f"the request that stayed was served after {elapsed:.1f} s"
+
+
+def wait_for(condition, what: str, deadline: float = 3) -> None:
+    end = time.monotonic() + deadline
+    while not condition():
+        assert time.monotonic() < end, what
+        time.sleep(0.01)
+
+
+BIG_FILE = 16 * 1024 * 1024
+BIG_LOCATION = "location = /big { root html; }\n"
+
+
+def client_with_write_events(server) -> socket.socket:
+    """A keep-alive connection whose write event stays registered: a response
+    larger than the socket buffers made nginx wait for them once. From then
+    on epoll reports it writable with whatever the client sends, which runs
+    the phases of a request that waits in the access phase."""
+    (server.prefix / "html" / "big").write_bytes(b"x" * BIG_FILE)
+    client = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+    client.sendall(b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n")
+    time.sleep(0.5)
+    # To the last byte: the next answer must not start with the rest of it.
+    received = bytearray()
+    while len(received.partition(b"\r\n\r\n")[2]) < BIG_FILE:
+        received += client.recv(1 << 20)
+    return client
+
+
+def send_without_body(client: socket.socket, path: str, uid: str) -> None:
+    """A request that announces a body of four bytes, none of them sent."""
+    token = base64.b64encode(f"{uid}:{password(uid)}".encode()).decode()
+    client.sendall(
+        f"GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Basic {token}\r\n"
+        "Content-Length: 4\r\n\r\n".encode()
+    )
+
+
+@contextmanager
+def stopped(pid: int) -> Iterator[None]:
+    """Stop the worker, so that it finds what happens meanwhile in one batch
+    of events, in that order."""
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        yield
+        time.sleep(0.2)
+    finally:
+        os.kill(pid, signal.SIGCONT)
+
+
+def test_queued_request_that_takes_the_connection_leaves_the_queue(nginx, proxy):
+    # The phases of a queued request may run before it is woken, here when a
+    # part of its body arrives between the wake of the oldest request being
+    # posted and run. It takes the free connection, but used to stay in the
+    # queue as well: once done, it was woken itself instead of the oldest
+    # request, which waited for its request_timeout with the connection
+    # free. The rest of the body is never sent, which keeps the request
+    # alive after its answer: freeing it would wake the next one.
+    body = "require valid_user;\nconnections 1;\nbind_timeout 30s;\nrequest_timeout 4s;"
+    proxy.hold()
+    server = nginx.start(
+        http=ldap_server("proxied", body, url=url_for("127.0.0.1", proxy.port)),
+        server=BIG_LOCATION + protected_location("proxied"),
+    )
+    wait_for(lambda: proxy.sent, "the service bind never arrived")
+    (worker,) = server.worker_pids()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, client_with_write_events(server) as client:
+        oldest = pool.submit(status, server, "bob", 10)
+        time.sleep(0.2)
+        send_without_body(client, "/", "alice")
+        time.sleep(0.2)
+        started = time.monotonic()
+        with stopped(worker):
+            proxy.release()
+            time.sleep(0.2)
+            client.sendall(b"ab")
+        assert client.recv(4096).startswith(b"HTTP/1.1 200 ")
+        result = oldest.result()
+        elapsed = time.monotonic() - started
+
+    assert result == 200
+    assert elapsed < 2, f"the oldest request got the free connection after {elapsed:.1f} s"
+
+
+def test_failing_server_does_not_touch_a_request_that_went_on_to_the_next_one(nginx, proxy):
+    # As above, but the request that took the connection goes on to the
+    # second server and binds there as alice. Its stale entry in the queue
+    # of the first server, once that one failed, sent it on to the third:
+    # its connection to the second went back to the pool with the bind of
+    # alice in flight, and the search of the next user was sent on it.
+    body = (
+        "require valid_user;\nconnections 1;\nbind_timeout 30s;\n"
+        "request_timeout 20s;\nreconnect_timeout 300ms;"
+    )
+    only_bob = url_for("127.0.0.1", proxy.port).replace("(objectClass=inetOrgPerson)", "(uid=bob)")
+    proxy.hold()
+    with LdapProxy() as second:
+        server = nginx.start(
+            http=ldap_server("first", body, url=only_bob)
+            + ldap_server("second", body, url=url_for("127.0.0.1", second.port))
+            + ldap_server("third", body),
+            server=BIG_LOCATION
+            + protected_location("first", "/first/")
+            + protected_location("second", "/second/")
+            + protected_location("first second third", "/all/"),
+        )
+        wait_for(lambda: proxy.sent, "the service bind never arrived")
+        assert server.get("/second/", auth=creds("bob"), timeout=5).status_code == 200
+        (worker,) = server.worker_pids()
+        second.hold_at(0x61)
+
+        with ThreadPoolExecutor(max_workers=3) as pool, client_with_write_events(server) as client:
+            for _ in range(2):
+                pool.submit(server.get, "/first/", auth=creds("bob"), timeout=30)
+                time.sleep(0.2)
+            send_without_body(client, "/all/", "alice")
+            time.sleep(0.2)
+            with stopped(worker):
+                proxy.release()
+                time.sleep(0.2)
+                # The first server says that it does not know alice, and
+                # keeps the next request waiting for its search.
+                proxy.hold_at(0x65, skip=1)
+                client.sendall(b"ab")
+            wait_for(lambda: second.is_holding, "alice never went on to the second server")
+            proxy.refuse(after_request=True)
+            proxy.drop()
+            time.sleep(1)
+            next_user = pool.submit(server.get, "/second/", auth=creds("carol"), timeout=30)
+            time.sleep(0.5)
+            shared = b"carol" in second.sent
+            second.release()
+            answer = client.recv(4096)
+            result = next_user.result().status_code
+            server.stop()
+
+    assert not shared, "the search of carol was sent with the bind of alice in flight"
+    assert answer.startswith(b"HTTP/1.1 200 ")
+    assert result == 200
 
 
 def test_requests_taken_from_the_queue_time_out_cleanly(nginx, proxy):

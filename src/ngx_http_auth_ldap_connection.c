@@ -249,6 +249,8 @@ ngx_http_auth_ldap_get_connection(ngx_http_auth_ldap_ctx_t *ctx)
         ngx_queue_remove(q);
         ngx_queue_init(q);
         c = ngx_queue_data(q, ngx_http_auth_ldap_connection_t, queue);
+        /* Its phases may run before its wake: it does not wait any more. */
+        ngx_http_auth_ldap_unqueue_request(ctx);
         c->rctx = ctx;
         ctx->c = c;
         ctx->replied = 0;

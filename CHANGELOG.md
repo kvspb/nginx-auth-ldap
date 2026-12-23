@@ -20,6 +20,11 @@ Entries refer to issues of the original repository as kvspb#N
   let the user in with any password when the LDAP server accepts anonymous
   binds with a password (389 Directory Server by default, slapd with
   `allow bind_anon_cred`). Such a user is denied now.
+- A request that waited for a free LDAP connection and took one before it
+  was woken, as when a part of its body arrived, stayed in the queue: the
+  request that waited longest could get `503` with a connection free, and
+  with several servers a connection could serve the next request while a
+  user bind was still in flight on it.
 
 ## [1.4.0] - 2026-11-12
 
