@@ -5,9 +5,9 @@ requests against a real OpenLDAP server. Everything runs in Docker Compose;
 the only host requirements are Docker and `make`.
 
 ```sh
-make test                                   # nginx 1.30.6 (default)
+make test                                   # nginx 1.30.9 (default)
 make test NGINX_VERSION=1.22.1              # any release from nginx.org
-make test-matrix                            # 1.22.1 (pre-1.23 API), 1.30.6 (stable), 1.31.8 (mainline)
+make test-matrix                            # 1.22.1 (pre-1.23 API), 1.30.9 (stable), 1.31.11 (mainline)
 make test-builds                            # dynamic module, Alpine (musl), OpenSSL 1.1.1
 make test RUNNER=tests-alpine               # the suite on Alpine Linux
 make test PYTEST_ARGS="-k groups -x -vv"    # pytest arguments

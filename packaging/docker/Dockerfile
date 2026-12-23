@@ -1,10 +1,10 @@
 # The official nginx image with this module as a dynamic module, loaded
 # from nginx.conf. Built from the repository root:
 #
-#   docker build -f packaging/docker/Dockerfile --build-arg NGINX_VERSION=1.30.6 .
+#   docker build -f packaging/docker/Dockerfile --build-arg NGINX_VERSION=1.30.9 .
 #
 # The same recipe as in README.md ("Docker").
-ARG NGINX_VERSION=1.30.6
+ARG NGINX_VERSION=1.30.9
 
 FROM nginx:${NGINX_VERSION} AS build
 ARG NGINX_VERSION

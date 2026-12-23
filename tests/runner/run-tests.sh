@@ -2,7 +2,7 @@
 # Build nginx with the module mounted at /src and run the pytest suite.
 #
 # Environment:
-#   NGINX_VERSION  nginx release to build against (default: 1.30.6)
+#   NGINX_VERSION  nginx release to build against (default: 1.30.9)
 #   NGINX_DEBUG    1 to configure with --with-debug (debug-level error log)
 #   SANITIZE       1 to build with AddressSanitizer
 #   COVERAGE       1 to build with gcov instrumentation and write a coverage
@@ -14,7 +14,7 @@
 # Any arguments are passed to pytest unchanged.
 set -eu
 
-: "${NGINX_VERSION:=1.30.6}"
+: "${NGINX_VERSION:=1.30.9}"
 : "${NGINX_DEBUG:=0}"
 : "${SANITIZE:=0}"
 : "${COVERAGE:=0}"

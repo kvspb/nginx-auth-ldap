@@ -166,7 +166,7 @@ jobs:
       fail-fast: false
       matrix:
         # Keep in line with NGINX_VERSIONS in the Makefile: stable, mainline.
-        nginx: [1.30.6, 1.31.8]
+        nginx: [1.30.9, 1.31.11]
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -216,8 +216,8 @@ jobs:
     env:
       VERSION: ${{ needs.source.outputs.version }}
       NEWEST: ${{ needs.source.outputs.newest }}
-      STABLE: 1.30.6
-      MAINLINE: 1.31.8
+      STABLE: 1.30.9
+      MAINLINE: 1.31.11
     steps:
       - name: Manifests
         id: manifests

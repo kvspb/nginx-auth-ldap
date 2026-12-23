@@ -8,6 +8,11 @@ Entries refer to issues of the original repository as kvspb#N
 
 ## [Unreleased]
 
+### Changed
+
+- The Docker images and the test suite use nginx 1.30.9 (stable) and
+  1.31.11 (mainline), which close the vulnerabilities of 1.30.6 and 1.31.8.
+
 ## [1.4.0] - 2026-11-12
 
 ### Changed

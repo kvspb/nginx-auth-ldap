@@ -14,9 +14,9 @@
 #   make image-smoke                   try that image
 
 COMPOSE ?= docker compose -f tests/docker-compose.yml
-NGINX_VERSION ?= 1.30.6
+NGINX_VERSION ?= 1.30.9
 # Pre-1.23 header API, current stable, current mainline.
-NGINX_VERSIONS ?= 1.22.1 1.30.6 1.31.8
+NGINX_VERSIONS ?= 1.22.1 1.30.9 1.31.11
 PYTEST_ARGS ?=
 # tests (Debian) or tests-alpine.
 RUNNER ?= tests

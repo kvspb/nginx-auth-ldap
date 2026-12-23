@@ -85,7 +85,8 @@ distributions, for amd64 and arm64, on its
 | Debian 12 (bookworm) | 1.22.1 | `libnginx-mod-http-auth-ldap` |
 | Debian 13 (trixie) | 1.26.3 | `libnginx-mod-http-auth-ldap` |
 | Ubuntu 24.04 (noble) | 1.24.0 | `libnginx-mod-http-auth-ldap` |
-| Fedora 43, 44 | 1.30.6 | `nginx-mod-http-auth-ldap` |
+| Fedora 43 | 1.30.6 | `nginx-mod-http-auth-ldap` |
+| Fedora 44 | 1.30.9 | `nginx-mod-http-auth-ldap` |
 | AlmaLinux, Rocky Linux, RHEL 10 | 1.26.3 | `nginx-mod-http-auth-ldap` |
 
 The package enables the module (`/etc/nginx/modules-enabled` on Debian and
@@ -98,7 +99,7 @@ dnf install ./nginx-mod-http-auth-ldap-1.4.0-1.fc44.x86_64.rpm
 ```
 
 A package depends on the exact build of nginx it was made for
-(`nginx-abi-1.22.1-7`, `nginx(abi) = 1.30.6`), so the package manager
+(`nginx-abi-1.22.1-7`, `nginx(abi) = 1.30.9`), so the package manager
 refuses a module that nginx would not load. When the distribution moves
 `nginx` to another version, take the package of a newer release of this
 module or a rebuilt one of the same release (a higher revision, `1.4.0-2`),
@@ -215,7 +216,7 @@ and arm64:
 |---|---|
 | `ghcr.io/kvspb/nginx-auth-ldap:latest`, `:1.4.0` | current stable |
 | `ghcr.io/kvspb/nginx-auth-ldap:mainline` | current mainline |
-| `ghcr.io/kvspb/nginx-auth-ldap:1.4.0-nginx1.30.6` | that version |
+| `ghcr.io/kvspb/nginx-auth-ldap:1.4.0-nginx1.30.9` | that version |
 
 Check one with
 `gh attestation verify oci://ghcr.io/kvspb/nginx-auth-ldap:1.4.0 --repo kvspb/nginx-auth-ldap`.
@@ -225,7 +226,7 @@ against the nginx source of the same version. Run it from a directory that
 holds this repository as `nginx-auth-ldap/`:
 
 ```dockerfile
-ARG NGINX_VERSION=1.30.6
+ARG NGINX_VERSION=1.30.9
 
 FROM nginx:${NGINX_VERSION} AS build
 RUN apt-get update \
@@ -1486,10 +1487,10 @@ against a real OpenLDAP server in Docker Compose; it needs only Docker and
 `make`. See [tests/README.md](tests/README.md).
 
 ```sh
-make test                                 # nginx 1.30.6
+make test                                 # nginx 1.30.9
 make test PYTEST_ARGS="-q -k groups"      # pytest arguments
 make test NGINX_VERSION=1.22.1            # another nginx release
-make test-matrix                          # 1.22.1, 1.30.6 and 1.31.8
+make test-matrix                          # 1.22.1, 1.30.9 and 1.31.11
 make test-builds                          # dynamic module, Alpine (musl), OpenSSL 1.1.1
 SANITIZE=1 make test                      # AddressSanitizer build
 NGINX_DEBUG=1 make test                   # --with-debug build
