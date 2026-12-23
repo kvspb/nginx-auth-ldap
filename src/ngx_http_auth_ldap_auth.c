@@ -48,6 +48,7 @@ static ngx_int_t ngx_http_auth_ldap_wait_result(ngx_http_request_t *r, ngx_http_
         const char *call, int rc, ngx_http_auth_ldap_connection_state_t state);
 static void ngx_http_auth_ldap_cleanup_request(void *data);
 static ngx_flag_t ngx_http_auth_ldap_server_failed(int code);
+static ngx_str_t *ngx_http_auth_ldap_loggable(ngx_pool_t *pool, ngx_str_t *value);
 static ngx_str_t *ngx_http_auth_ldap_login(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *ctx);
 static ngx_flag_t ngx_http_auth_ldap_control(u_char c);
 static ngx_int_t ngx_http_auth_ldap_header_safe(ngx_pool_t *pool, u_char *data, size_t len, ngx_str_t *out);
@@ -87,39 +88,46 @@ ngx_http_auth_ldap_server_failed(int code)
 }
 
 /*
- * The login for the error log: quotes, backslashes and control characters
- * escaped as \xNN, so that a login cannot forge a log line. Computed once
- * per request; "-" when memory runs out.
+ * A value that holds what the client sent, for the error log: quotes,
+ * backslashes and control characters escaped as \xNN, so that it cannot
+ * forge a log line. "-" when memory runs out.
  */
 static ngx_str_t *
-ngx_http_auth_ldap_login(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *ctx)
+ngx_http_auth_ldap_loggable(ngx_pool_t *pool, ngx_str_t *value)
 {
     static ngx_str_t unknown = ngx_string("-");
-    ngx_str_t *user;
+    ngx_str_t *out;
     ngx_uint_t i;
     u_char c, *p;
 
-    if (ctx->login.data != NULL) {
-        return &ctx->login;
-    }
-
     /* Room for every byte written as \xNN. */
-    user = &r->headers_in.user;
-    p = ngx_pnalloc(r->pool, 4 * user->len + 1);
-    if (p == NULL) {
+    out = ngx_palloc(pool, sizeof(ngx_str_t));
+    p = ngx_pnalloc(pool, 4 * value->len + 1);
+    if (out == NULL || p == NULL) {
         return &unknown;
     }
 
-    ctx->login.data = p;
-    for (i = 0; i < user->len; i++) {
-        c = user->data[i];
+    out->data = p;
+    for (i = 0; i < value->len; i++) {
+        c = value->data[i];
         if (c < 0x20 || c == 0x7f || c == '"' || c == '\\') {
             p = ngx_sprintf(p, "\\x%02xd", c);
         } else {
             *p++ = c;
         }
     }
-    ctx->login.len = p - ctx->login.data;
+    out->len = p - out->data;
+
+    return out;
+}
+
+/* The login for the error log, escaped once per request. */
+static ngx_str_t *
+ngx_http_auth_ldap_login(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *ctx)
+{
+    if (ctx->login.data == NULL) {
+        ctx->login = *ngx_http_auth_ldap_loggable(r->pool, &r->headers_in.user);
+    }
 
     return &ctx->login;
 }
