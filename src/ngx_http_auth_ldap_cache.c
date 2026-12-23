@@ -160,7 +160,7 @@ ngx_http_auth_ldap_update_cache(ngx_http_auth_ldap_ctx_t *ctx,
         }
     }
 
-    /* The entry used least recently, an unused one first (time 0). */
+    /* The oldest entry, an unused one first (time 0). */
     elt = ctx->cache_bucket;
     oldest_elt = elt;
     for (i = 1; i < cache->elts_per_bucket; i++) {
@@ -208,7 +208,10 @@ ngx_http_auth_ldap_cache_user(ngx_http_auth_ldap_ctx_t *ctx)
     p = ngx_cpymem(p, ctx->allowed_dn.data, ctx->allowed_dn.len);
     for (i = 0; i < n; i++) {
         p = ngx_cpymem(p, &values[i].len, sizeof(size_t));
-        p = ngx_cpymem(p, values[i].data, values[i].len);
+        /* The entry may lack the attribute: no data. */
+        if (values[i].len != 0) {
+            p = ngx_cpymem(p, values[i].data, values[i].len);
+        }
     }
 
     return user;

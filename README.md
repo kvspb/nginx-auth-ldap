@@ -1497,7 +1497,7 @@ make test PYTEST_ARGS="-q -k groups"      # pytest arguments
 make test NGINX_VERSION=1.22.1            # another nginx release
 make test-matrix                          # 1.22.1, 1.30.9 and 1.31.11
 make test-builds                          # dynamic module, Alpine (musl), OpenSSL 1.1.1
-SANITIZE=1 make test                      # AddressSanitizer build
+SANITIZE=1 make test                      # AddressSanitizer and UBSan build
 NGINX_DEBUG=1 make test                   # --with-debug build
 make coverage                             # report in tests/reports/coverage/
 make mutate BASE=<git ref>                # mutation testing of the changed lines

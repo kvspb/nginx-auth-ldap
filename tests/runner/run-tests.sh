@@ -4,7 +4,8 @@
 # Environment:
 #   NGINX_VERSION  nginx release to build against (default: 1.30.9)
 #   NGINX_DEBUG    1 to configure with --with-debug (debug-level error log)
-#   SANITIZE       1 to build with AddressSanitizer
+#   SANITIZE       1 to build with AddressSanitizer and
+#                  UndefinedBehaviorSanitizer
 #   COVERAGE       1 to build with gcov instrumentation and write a coverage
 #                  report of the module sources to /reports/coverage
 #   DYNAMIC        1 to build the module as a dynamic module, loaded with
@@ -52,8 +53,8 @@ if [ ! -f "${build_dir}/objs/Makefile" ]; then
     ld_opt=""
     extra=""
     if [ "${SANITIZE}" = "1" ]; then
-        cc_opt="${cc_opt} -fsanitize=address"
-        ld_opt="-fsanitize=address"
+        cc_opt="${cc_opt} -fsanitize=address,undefined"
+        ld_opt="-fsanitize=address,undefined"
     fi
     if [ "${COVERAGE}" = "1" ]; then
         # -O0 keeps line counts faithful to the source.

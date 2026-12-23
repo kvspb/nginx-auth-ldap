@@ -27,6 +27,9 @@ MULL_MUTANT_RE = re.compile(r"^cxx_\w+:")
 # Written by the master process when a worker dies abnormally.
 CRASH_RE = re.compile(r"worker process \d+ exited on signal \d+")
 ASAN_RE = re.compile(r"ERROR: AddressSanitizer")
+# UndefinedBehaviorSanitizer reports and goes on. nginx itself has a few such
+# places, so only those of the module count.
+UBSAN_RE = re.compile(r"ngx_http_auth_ldap\w*\.[ch]:\d+:\d+: runtime error: .*")
 
 
 def nginx_version() -> tuple[int, int, int]:
@@ -293,7 +296,7 @@ class Nginx:
         if workers is None or current is None or current != workers:
             time.sleep(0.5)
         log = self.log(since)
-        return CRASH_RE.findall(log) + ASAN_RE.findall(log)
+        return CRASH_RE.findall(log) + ASAN_RE.findall(log) + UBSAN_RE.findall(log)
 
     @staticmethod
     def _configure_args() -> str:

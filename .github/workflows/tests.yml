@@ -1,5 +1,5 @@
 # Checks for pull requests and the main branches: lint, the integration
-# suite on every supported nginx version, AddressSanitizer, debug and other
+# suite on every supported nginx version, sanitizers, debug and other
 # builds, and mutation testing of the lines a pull request or a push to dev
 # changes (or of a range given to a manual run).
 #
