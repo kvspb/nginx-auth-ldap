@@ -708,6 +708,29 @@ def test_rebind_that_cannot_be_sent_keeps_the_answer_of_the_user_bind(nginx, pro
     assert "sending it again" not in server.log()
 
 
+@pytest.mark.parametrize(
+    ("auth", "expected"),
+    [
+        pytest.param(creds("bob"), 200, id="right-password"),
+        pytest.param(("bob", "not-the-password"), 401, id="wrong-password"),
+    ],
+)
+def test_rebind_that_is_never_answered_keeps_the_answer_of_the_user_bind(nginx, proxy, auth, expected):
+    # The server answers the user bind, then hangs. The request_timeout used
+    # to replace the answer of the user bind by "unavailable": 503.
+    server = start(nginx, proxy)
+    proxy.hold_at(0x61, skip=1)
+
+    assert server.get(auth=auth, timeout=5).status_code == expected
+    assert proxy.is_holding, "the rebind never reached the server"
+    assert "Authentication timed out" in server.log()
+
+    # The connection may still be bound as bob: it is closed, not reused.
+    proxy.release()
+    wait_until_ready(server)
+    assert proxy.connections == 2
+
+
 def start_with_user_bind(nginx, proxy: LdapProxy):
     """A server whose first operation for a request is the user bind."""
     body = f'require valid_user "uid=$remote_user,{PEOPLE_DN}";\nconnections 1;{TIMEOUTS}'

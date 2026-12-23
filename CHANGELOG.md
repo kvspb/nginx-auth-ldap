@@ -25,6 +25,9 @@ Entries refer to issues of the original repository as kvspb#N
   request that waited longest could get `503` with a connection free, and
   with several servers a connection could serve the next request while a
   user bind was still in flight on it.
+- A server that answered the user bind and then hung in the bind back as
+  `binddn` turned the answer into `503` after `request_timeout`, for a
+  right password as for a wrong one.
 
 ## [1.4.0] - 2026-11-12
 

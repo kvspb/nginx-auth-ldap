@@ -498,8 +498,13 @@ ngx_http_auth_ldap_authenticate(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t 
          */
         r->connection->write->timedout = 0;
 
-        /* The server could not decide: try the next one (kvspb#115). */
-        ctx->outcome = OUTCOME_UNAVAILABLE;
+        /*
+         * The server could not decide: try the next one (kvspb#115). In
+         * the rebind the user bind has decided, and its outcome stands.
+         */
+        if (ctx->phase != PHASE_REBIND) {
+            ctx->outcome = OUTCOME_UNAVAILABLE;
+        }
         ctx->phase = PHASE_NEXT;
         ctx->iteration = 0;
     }

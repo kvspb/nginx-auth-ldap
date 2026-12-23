@@ -742,7 +742,8 @@ Time a request may spend on this server, including the wait for a free
 connection, the searches and the binds. When it expires the request goes on
 to the next server in `auth_ldap_servers`, with that server's
 `request_timeout`; after the last server it is answered with
-`503 Service Unavailable`. Must be greater than 0.
+`503 Service Unavailable`. When only the bind back as `binddn` is not
+answered in time, the answer to the user bind stands. Must be greater than 0.
 
 #### starttls
 
