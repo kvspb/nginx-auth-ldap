@@ -31,6 +31,11 @@ Entries refer to issues of the original repository as kvspb#N
 - A login could start a log line of its own through the messages about an
   invalid `require user` or `require group` DN built from `$remote_user`;
   the DN is escaped now, as the login is in every other message.
+- A client that went away while its user or group search was in flight cost
+  an LDAP connection: many dropped requests, with any login, made nginx
+  reconnect and bind to the LDAP server as often. The connection now waits
+  for the answer, up to the `request_timeout` of the request, and serves
+  the next one. A user bind in flight still closes its connection.
 
 ## [1.4.0] - 2026-11-12
 

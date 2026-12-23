@@ -28,7 +28,7 @@ import pytest
 import requests
 
 from conftest import ldap_server, protected_location, url_for
-from fakeldap import BIND_REQUEST, FakeLdapServer
+from fakeldap import BIND_REQUEST, SEARCH_DONE, FakeLdapServer, message, result, search_entry
 from harness import ldap_sockets, nginx_version
 from ldapdata import PEOPLE_DN, ROTATING_DN, ROTATING_SECRET, creds, password, rotating_service_password
 from ldapproxy import LdapProxy
@@ -233,6 +233,10 @@ def test_request_queued_on_a_server_that_fails_to_come_up_fails_over(nginx, prox
     assert result == 200
     assert elapsed < 2, f"the next server was asked after {elapsed:.1f} s"
     assert "Authentication timed out" not in server.log()
+    # A server that does not answer the service bind is left alone until
+    # the reconnect_timeout.
+    time.sleep(0.3)
+    assert proxy.connections == 1
 
 
 def test_request_sent_on_by_a_failing_server_leaves_its_queue(nginx, proxy):
@@ -560,6 +564,151 @@ def test_client_abort_is_cleaned_up_before_the_ldap_timeout(nginx, proxy, abort,
 
     assert "Authentication timed out" not in server.log(since)
     wait_until_ready(server)
+
+
+def abort_in_the_search(server, proxy: LdapProxy, abort=abort_http1) -> None:
+    """Hold the server's answers and let a client go away under its search."""
+    since = server.log_size()
+    proxy.hold()
+    abort(server, "alice", 0.3)
+    wait_for(
+        lambda: "client prematurely closed connection" in server.log(since),
+        "nginx did not notice that the client went away",
+    )
+
+
+@pytest.mark.parametrize("abort", [abort_http1, abort_http2], ids=["http1", "http2"])
+def test_search_of_a_client_that_went_away_keeps_its_connection(nginx, proxy, abort):
+    # The search leaves nothing behind on the connection once it is
+    # answered. Closing it instead made every aborted request, with any
+    # login, cost a reconnect: a TCP and TLS handshake and a service bind.
+    if abort is abort_http2 and nginx_version() < (1, 25, 1):
+        pytest.skip('"http2 on" needs nginx 1.25.1')
+    extra = "http2 on;\n" if abort is abort_http2 else ""
+    body = "require valid_user;\nconnections 1;\nrequest_timeout 5s;"
+    server = nginx.start(
+        http=ldap_server("proxied", body, url=url_for("127.0.0.1", proxy.port)),
+        server=extra + protected_location("proxied"),
+    )
+    wait_until_ready(server)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for _ in range(3):
+            abort_in_the_search(server, proxy, abort)
+            # Waits for the connection; the answer to the search of alice
+            # must not be taken for its own.
+            waiting = pool.submit(status, server, "bob")
+            time.sleep(0.2)
+            proxy.release()
+            assert waiting.result() == 200
+
+        abort_in_the_search(server, proxy, abort)
+        proxy.release()
+
+    # The timeout of the aborted requests ended with them, and the
+    # connection is an idle one again.
+    time.sleep(5)
+    assert proxy.connections == 1
+    proxy.drop()
+    wait_for(lambda: "closed the idle connection" in server.log(), "the connection was not idle")
+    assert "[error]" not in server.log()
+
+
+class AnswersTheSearchInTwoParts(FakeLdapServer):
+    """Sends the entry of a search at once and its result on finish()."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.searches: list[int] = []
+
+    def answer_search(self, msgid: int, base: str) -> bytes | None:
+        self.searches.append(msgid)
+        return search_entry(msgid, f"uid=alice,{PEOPLE_DN}")
+
+    def finish(self) -> None:
+        self._clients[0].sendall(message(self.searches[-1], result(SEARCH_DONE, 0)))
+
+
+def test_connection_of_a_client_that_went_away_waits_for_the_end_of_the_search(nginx):
+    # An entry is not the end of the search: the connection serves the next
+    # request only after the result.
+    fake = AnswersTheSearchInTwoParts()
+    try:
+        server = nginx.start(
+            http=ldap_server("parts", "require valid_user;\nconnections 1;", url=fake.url()),
+            server=protected_location("parts"),
+        )
+        abort_http1(server, "alice", 0.5)
+        assert len(fake.searches) == 1
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(status, server, "bob")
+            time.sleep(0.5)
+            assert len(fake.searches) == 1, "the next search was sent before the end of the first"
+            fake.finish()
+            wait_for(lambda: len(fake.searches) == 2, "the next search was never sent")
+            fake.finish()
+            assert waiting.result() == 200
+        assert fake.connections == 1
+    finally:
+        fake.close()
+
+
+def test_client_that_goes_away_after_the_answer_to_its_search_keeps_the_connection(nginx, proxy):
+    # The answer and the close of the client come in one batch of events:
+    # the request is freed after its search is answered, before it goes on.
+    server = start(nginx, proxy)
+    (worker,) = server.worker_pids()
+    token = base64.b64encode(f"alice:{password('alice')}".encode()).decode()
+    proxy.hold()
+    with socket.create_connection(("127.0.0.1", server.port)) as client:
+        client.sendall(f"GET / HTTP/1.1\r\nHost: x\r\nAuthorization: Basic {token}\r\n\r\n".encode())
+        time.sleep(0.2)
+        with stopped(worker):
+            proxy.release()
+            time.sleep(0.2)
+            client.close()
+
+    assert status(server, "bob") == 200
+    assert proxy.connections == 1
+
+
+def test_search_of_a_client_that_went_away_is_given_up_at_its_request_timeout(nginx, proxy):
+    # A server that hangs must not keep the connection longer than it would
+    # with the client still there, and it is replaced at once, as after any
+    # request_timeout, not after reconnect_timeout.
+    body = "require valid_user;\nconnections 1;\nreconnect_timeout 30s;\nrequest_timeout 2s;"
+    server = nginx.start(
+        http=ldap_server("proxied", body, url=url_for("127.0.0.1", proxy.port)),
+        server=protected_location("proxied"),
+    )
+    wait_until_ready(server)
+
+    started = time.monotonic()
+    abort_in_the_search(server, proxy)
+    time.sleep(max(0, started + 1.5 - time.monotonic()))
+    assert proxy.connections == 1, "the search was given up before the request_timeout"
+    wait_for(lambda: proxy.connections == 2, "the connection was not replaced", deadline=1)
+
+    proxy.release()
+    wait_until_ready(server)
+
+
+def test_connection_lost_under_the_search_of_a_client_that_went_away_counts_as_lost(nginx, proxy):
+    # Nobody waits for the answer, but the server has no connection left:
+    # the next request must go on to the next server at once.
+    body = f"require valid_user;\nconnections 1;{TIMEOUTS}"
+    http = ldap_server("proxied", body, url=url_for("127.0.0.1", proxy.port)) + ldap_server("direct")
+    server = nginx.start(http=http, server=protected_location("proxied direct"))
+    wait_until_ready(server)
+
+    abort_in_the_search(server, proxy)
+    proxy.refuse(after_request=True)
+    proxy.drop()
+    time.sleep(0.5)
+
+    assert status(server, "bob") == 200
+    assert "Authentication timed out" not in server.log()
 
 
 @pytest.mark.parametrize("retries", [0, 2])

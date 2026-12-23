@@ -462,8 +462,7 @@ ngx_http_auth_ldap_handler(ngx_http_request_t *r)
  * the answer to its operation, when it was terminated in the access phase
  * without coming back to the handler (worker_shutdown_timeout, HTTP/2
  * stream teardown, another module). Leave nothing behind that points to
- * it. Its operation is still in flight, so its connection is closed, not
- * handed to the next request (see the request_timeout case).
+ * it.
  */
 static void
 ngx_http_auth_ldap_cleanup_request(void *data)
@@ -471,10 +470,11 @@ ngx_http_auth_ldap_cleanup_request(void *data)
     ngx_http_auth_ldap_ctx_t *ctx = data;
 
     ngx_http_auth_ldap_unqueue_request(ctx);
-    ngx_http_auth_ldap_close_request_connection(ctx);
 
-    /* It may have been woken for a free connection it never took. */
-    if (ctx->server != NULL) {
+    if (ctx->c != NULL) {
+        ngx_http_auth_ldap_leave_connection(ctx);
+    } else if (ctx->server != NULL) {
+        /* It may have been woken for a free connection it never took. */
         ngx_http_auth_ldap_wake_next(ctx->server);
     }
 }
@@ -543,6 +543,7 @@ ngx_http_auth_ldap_authenticate(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t 
                 ctx->search_attrs = NULL;
 
                 ngx_add_timer(r->connection->write, ctx->server->request_timeout);
+                ctx->deadline = ngx_current_msec + ctx->server->request_timeout;
                 ngx_log_debug1(NGX_LOG_DEBUG_HTTP, r->connection->log, 0, "http_auth_ldap: request_timeout=%d",ctx->server->request_timeout);
 
 
