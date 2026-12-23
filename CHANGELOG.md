@@ -8,6 +8,8 @@ Entries refer to issues of the original repository as kvspb#N
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-23
+
 ### Changed
 
 - The Docker images and the test suite use nginx 1.30.9 (stable) and
@@ -445,7 +447,8 @@ Known before this release:
 First tagged version by Valery Komarov. Later upstream changes until 2024
 were not released under a version number.
 
-[Unreleased]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/kvspb/nginx-auth-ldap/compare/v1.2.0...v1.2.1
