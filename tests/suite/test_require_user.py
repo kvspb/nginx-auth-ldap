@@ -5,6 +5,7 @@ import base64
 import pytest
 
 from conftest import ldap_server, protected_location
+from fakeldap import FakeLdapServer
 from ldapdata import NESTED_UID, PEOPLE_DN, creds, password, user_dn
 
 
@@ -192,3 +193,36 @@ class TestValidUserDnTemplateWithDerivedVariables:
         server = nginx.start(http=http, server=protected_location("whole"))
 
         assert server.get(auth=creds("alice")).status_code == 200
+
+
+class AcceptsEveryBind(FakeLdapServer):
+    """Answers success to every bind, as a server that allows anonymous
+    binds does for an empty name, whatever the password (389 Directory
+    Server by default, slapd with "allow bind_anon_cred")."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.names: list[str] = []
+
+    def answer_bind(self, msgid: int, dn: str) -> bytes | None:
+        self.names.append(dn)
+        return super().answer_bind(msgid, dn)
+
+
+@pytest.mark.parametrize("empty", ["", "  "], ids=["empty", "spaces"])
+def test_template_that_expands_to_an_empty_dn_denies_the_user(nginx, empty):
+    # A bind with an empty name is an anonymous one (RFC 4513, 5.1.1): its
+    # success says nothing about the password. A map without a default gave
+    # an unknown login that name, and any password was accepted.
+    fake = AcceptsEveryBind()
+    try:
+        http = ldap_server("whole", 'require valid_user "$dn";', url=fake.url())
+        http += f'map $remote_user $dn {{ default "{empty}"; alice "uid=alice,{PEOPLE_DN}"; }}\n'
+        server = nginx.start(http=http, server=protected_location("whole"))
+
+        assert server.get(auth=creds("alice")).status_code == 200
+        assert server.get(auth=("mallory", "anything")).status_code == 401
+        assert empty not in fake.names
+        assert 'User DN for "mallory" on server "whole" is empty' in server.log()
+    finally:
+        fake.close()

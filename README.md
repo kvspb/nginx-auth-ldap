@@ -1331,7 +1331,8 @@ or use `proxy_pass`, `try_files` and the like.
 - In a `require valid_user` template, `$remote_user` is escaped as an RDN
   value (RFC 4514). A login with a NUL byte is rejected. A DN built from the
   template must have as many RDNs, each with as many attribute-value pairs,
-  as the template itself, so that no other variable can add one either.
+  as the template itself, so that no other variable can add one either. An
+  empty DN, as from a `map` without a default, denies the user.
 - `require user` DNs are compared with the user DN as DNs: both are
   normalized by OpenLDAP (spacing, escaping) and compared without regard to
   case, so `UID=alice, OU=People,DC=example,DC=com` matches
@@ -1364,6 +1365,8 @@ adds to every line, one line for each server that denies a login:
   wrong password, or a locked or expired account;
 - `Could not find user DN for "<login>" on server "<name>"`: no such user
   (and `User search for "<login>" returned more than one entry`);
+- `User DN for "<login>" on server "<name>" is empty`: the
+  `require valid_user` template gave no DN for the login;
 - `User "<login>" does not meet the requirements of server "<name>"`: found,
   but not admitted by its `require user` / `require group` rules;
 - `User "<login>" denied by the cache of server "<name>"`: a denial cached

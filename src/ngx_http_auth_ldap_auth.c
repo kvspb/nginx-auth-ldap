@@ -1230,9 +1230,24 @@ ngx_http_auth_ldap_check_bind(ngx_http_request_t *r, ngx_http_auth_ldap_ctx_t *c
 {
     struct berval cred;
     ngx_int_t rc;
+    u_char *p;
 
     /* On the first call, initiate the bind LDAP operation */
     if (ctx->iteration == 0) {
+        /*
+         * A bind with an empty name is anonymous (RFC 4513, 5.1), and some
+         * servers accept it with any password. A template gives such a DN
+         * when its variables are empty; spaces alone are an empty DN too.
+         */
+        for (p = ctx->user_dn.data; *p == ' '; p++) { /* void */ }
+        if (*p == '\0') {
+            ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
+                "http_auth_ldap: User DN for \"%V\" on server \"%V\" is empty",
+                ngx_http_auth_ldap_login(r, ctx), &ctx->server->alias);
+            ctx->outcome = OUTCOME_DENY;
+            return NGX_DECLINED;
+        }
+
         if (!ngx_http_auth_ldap_get_connection(ctx)) {
             return NGX_AGAIN;
         }
